@@ -67,6 +67,9 @@
   .picbox.on .pichint { display:none; }
   .picbox img { max-height:170px; max-width:100%; border-radius:10px; opacity:0; transition: opacity .35s; box-shadow: 0 1px 4px rgba(0,0,0,0.12); }
   .picbox.on img { opacity:1; }
+  .unitpic { text-align:center; margin:-6px 0 12px; }
+  .unitpic img { max-height:150px; max-width:100%; border-radius:10px; box-shadow: 0 1px 4px rgba(0,0,0,0.12); }
+  .unitpic .cap { font-size:12px; font-weight:700; color:#2B7A2E; margin-top:4px; }
   @media print {
     body * { visibility: hidden; }
     #printArea, #printArea * { visibility: visible; }
@@ -522,6 +525,19 @@ function plusSettingsCard(t, onChange){
   return card;
 }
 
+// ----- 그루앙스 3000: 답을 고른 뒤 보여 주는 유닛 그림 (공부 앱과 같은 그림을 시험용으로 줄인 것) -----
+const UNIT_IMG_DIR = 'wordtest_unit_img/';
+function unitPicOn(track){ return !isPlus(track) && SETTINGS.unitPicAfter !== false; }
+function unitPicSrc(n){ return (n >= 1 && n <= 245) ? `${UNIT_IMG_DIR}u${pad(n,3)}.jpg` : ''; }
+function preloadUnitPics(questions){
+  const seen = new Set();
+  questions.forEach(q => {
+    if(!q.unit || seen.has(q.unit)) return;
+    seen.add(q.unit);
+    const im = new Image(); im.src = unitPicSrc(q.unit);
+  });
+}
+
 // ============== STATE ==============
 let SETTINGS = {
   startDate: '2026-09-03',
@@ -538,7 +554,8 @@ let SETTINGS = {
   recapOn: true,             // 시험 시작 전 '지난 시험 틀린 단어' 먼저 보여주기
   jr3UnitsPerDay: 6,
   jr3PaceChanges: [],
-  mainPaceChanges: [],      // 2학년(그루앙스 3000) 하루 분량 바꾸기: [{from:'YYYY-MM-DD', perDay:N}]
+  mainPaceChanges: [],
+  unitPicAfter: true,       // 그루앙스 3000 시험: 답을 고른 뒤 그 유닛 그림과 어근 뜻을 잠깐 보여 준다      // 2학년(그루앙스 3000) 하루 분량 바꾸기: [{from:'YYYY-MM-DD', perDay:N}]
   // 그루앙스 3000 플러스 (p2 = 2학년, p1 = 1학년). 시작일이 비어 있으면 학생 화면에 나오지 않는다.
   p2StartDate: '', p2EndDate: '', p2PerDay: 30, p2PaceChanges: [], p2EndPart: 3, p2PicDelay: 2, p2MakeupOpen: false, p2MakeupMaxBack: 0,
   p1StartDate: '', p1EndDate: '', p1PerDay: 30, p1PaceChanges: [], p1EndPart: 3, p1PicDelay: 2, p1MakeupOpen: false, p1MakeupMaxBack: 0
@@ -1377,6 +1394,7 @@ async function startTest(range, dayType, makeup){
   const recentMeanings = await getRecentMeanings(student.key, 7);
   const questions = plusTest ? buildPlusQuestions(orderedWords, recentMeanings) : buildQuestionsFromWords(orderedWords, recentMeanings);
   if(plusTest) preloadPlusImages(questions);
+  else if(unitPicOn(student.track)) preloadUnitPics(questions);
 
   testState = {
     mode: 'new', dayType, range, questions, idx: 0, correctCount: 0, makeup: makeup || null,
@@ -1409,6 +1427,7 @@ async function startReviewTest(pool, opts){
   const recentMeanings = await getRecentMeanings(student.key, 7);
   const questions = plusTest ? buildPlusQuestions(shuffle(words), recentMeanings) : buildQuestionsFromWords(shuffle(words), recentMeanings);
   if(plusTest) preloadPlusImages(questions);
+  else if(unitPicOn(student.track)) preloadUnitPics(questions);
 
   testState = {
     mode: 'review', thenGoHome: !!(opts && opts.thenGoHome),
@@ -1495,8 +1514,21 @@ function answerQuestion(chosen){
   // 그림 단어는 답을 고른 뒤 그림을 꼭 보여 준다 (단어와 장면을 한 번 더 잇기)
   const lateShow = q.img && !q.imgBad && !q.picShown;
   if(q.img && !q.imgBad){ const bx = main.querySelector('.picbox'); if(bx) bx.classList.add('on'); }
+  // 그루앙스 3000: 답을 고른 뒤 그 유닛 그림과 어근 뜻을 보여 준다 (점수와는 상관없음)
+  let unitPicShown = false;
+  if(!q.img && unitPicOn(student && student.track) && unitPicSrc(q.unit)){
+    const qw = main.querySelector('.qword');
+    if(qw){
+      const up = el(`<div class="unitpic"><img alt=""><div class="cap">UNIT ${pad(q.unit,3)} · ${ROOT_BY_UNIT[q.unit] || ''}</div></div>`);
+      const im = up.querySelector('img');
+      im.onerror = () => { up.remove(); };
+      im.src = unitPicSrc(q.unit);
+      qw.insertAdjacentElement('afterend', up);
+      unitPicShown = true;
+    }
+  }
 
-  const delay = (correct ? 700 : 1800) + (lateShow ? 600 : 0);
+  const delay = (correct ? 700 : 1800) + (lateShow ? 600 : 0) + (unitPicShown ? 600 : 0);
   setTimeout(() => {
     testState.idx++;
     if(testState.idx >= testState.questions.length) finishTest();
@@ -2940,6 +2972,23 @@ function renderSettingsTab(body){
     drawMainPace(); drawSchedule();
   };
   drawMainPace();
+
+  // ===== 답을 고른 뒤 유닛 그림 (그루앙스 3000) =====
+  const upCard = el(`<div class="card"></div>`);
+  function drawUnitPicCard(){
+    const on = SETTINGS.unitPicAfter !== false;
+    upCard.innerHTML = '';
+    upCard.appendChild(el(`<div>
+      <h3 style="margin-top:0; margin-bottom:6px;">답을 고른 뒤 유닛 그림 (그루앙스 3000)</h3>
+      <p class="muted" style="margin:0 0 10px; font-size:12px;">학생이 답을 고르면 그 단어의 유닛 그림과 어근 뜻(예: struct=쌓다/세우다)이 잠깐 나옵니다.
+      문제와 점수는 그대로이고, 문제마다 0.6초쯤 길어집니다. 플러스 시험에는 쓰지 않습니다.</p>
+    </div>`));
+    const b = el(`<button class="btn" style="background:${on ? '#2B7A2E' : '#eee'}; color:${on ? '#fff' : '#444'};">${on ? '✅ 켜짐 — 누르면 끄기' : '꺼짐 — 누르면 켜기'}</button>`);
+    b.onclick = async () => { SETTINGS.unitPicAfter = !on; await saveSettings(); showToast(!on ? '유닛 그림을 켰습니다' : '유닛 그림을 껐습니다'); drawUnitPicCard(); };
+    upCard.appendChild(b);
+  }
+  drawUnitPicCard();
+  body.appendChild(upCard);
 
   body.appendChild(el(`
     <div class="card">
