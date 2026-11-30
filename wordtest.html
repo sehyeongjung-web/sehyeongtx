@@ -981,13 +981,17 @@ ROUTES.home = (main) => {
     <div style="text-align:center; margin-bottom:20px;">
       <div style="font-size:13px; letter-spacing:2px; color:#0d281c; font-weight:700;">PIC · ROOT · NUANCE</div>
       <h1 style="margin-top:4px;">그루앙스 3000 단어 시험</h1>
-      <p class="muted">루트북 UNIT 001~082</p>
+      <p class="muted">루트북 · 파워북 · 킬러북 · 플러스</p>
     </div>
   `));
   const studentBtn = el(`<div class="homebtn gold">학생 — 오늘의 시험 보기</div>`);
-  studentBtn.onclick = () => render('studentLogin');
+  studentBtn.onclick = () => render('studentLogin', {mode:'test'});
   main.appendChild(studentBtn);
-  const teacherBtn = el(`<div class="homebtn">선생님 대시보드</div>`);
+  // 학생 — 내 기록 보기 (시험 시간과 상관없이 언제든)
+  const recordBtn = el(`<div class="homebtn" style="background:#e6c25a; border-color:#e6c25a; color:#0d281c;">학생 — 내 기록 보기<div style="font-size:12px; font-weight:400; margin-top:6px;">시험 시간과 상관없이 언제든 볼 수 있어요</div></div>`);
+  recordBtn.onclick = () => render('studentLogin', {mode:'record'});
+  main.appendChild(recordBtn);
+  const teacherBtn = el(`<div class="homebtn" style="margin-top:22px;">선생님 대시보드</div>`);
   teacherBtn.onclick = () => {
     if(isTeacherUnlocked()) render('teacherDashboard', {tab:'overview'});
     else render('teacherPin');
@@ -996,10 +1000,12 @@ ROUTES.home = (main) => {
 };
 
 // ============== STUDENT LOGIN ==============
-ROUTES.studentLogin = (main) => {
+ROUTES.studentLogin = (main, _el, params) => {
+  // 첫 화면에서 고른 것: 'test'(오늘의 시험) 또는 'record'(내 기록 보기)
+  const mode = (params && params.mode === 'record') ? 'record' : 'test';
   main.appendChild(el(`<a class="backlink" id="back">&larr; 처음으로</a>`));
   main.querySelector('#back').onclick = () => render('home');
-  main.appendChild(el(`<h1>학생 확인</h1><p class="muted">아래에서 순서대로 눌러주세요. (직접 입력 없음 — 반 표기가 사람마다 달라 다른 사람으로 잡히는 문제를 막기 위함)</p>`));
+  main.appendChild(el(`<h1>학생 확인 <span style="font-size:15px; font-weight:700; color:#2B7A2E;">· ${mode === 'record' ? '내 기록 보기' : '오늘의 시험'}</span></h1><p class="muted">아래에서 순서대로 눌러주세요. (직접 입력 없음 — 반 표기가 사람마다 달라 다른 사람으로 잡히는 문제를 막기 위함)</p>`));
 
   const state = { track: null, grade: null, cls: null, num: null, name: '' };
   const wrap = el(`<div id="loginWizard"></div>`);
@@ -1069,11 +1075,12 @@ ROUTES.studentLogin = (main) => {
         <button class="btn btn-secondary" id="btnRedo" style="margin-top:6px; padding:6px; font-size:13px;">다시 선택</button>
         <label style="margin-top:12px;">이름</label>
         <input type="text" id="inName" placeholder="예: 김민준" value="${state.name}">
-        <button class="btn btn-primary" id="btnStart">시험 시작</button>
-        <button class="btn btn-secondary" id="btnMyRecord" style="margin-top:8px;">내 단어 공부 기록 보기</button>
+        ${mode === 'record'
+          ? `<button class="btn btn-primary" id="btnMyRecord">내 단어 공부 기록 보기</button>`
+          : `<button class="btn btn-primary" id="btnStart">시험 시작</button>`}
       </div>
     `));
-    wrap.querySelector('#btnMyRecord').onclick = () => {
+    if(mode === 'record') wrap.querySelector('#btnMyRecord').onclick = () => {
       const name = wrap.querySelector('#inName').value.trim();
       if(!name){ showToast('이름을 입력해주세요'); return; }
       const cls = `${state.grade}학년 ${state.cls}반`;
@@ -1082,7 +1089,7 @@ ROUTES.studentLogin = (main) => {
       render('myRecord');
     };
     wrap.querySelector('#btnRedo').onclick = () => { state.track=null; state.grade=null; state.cls=null; state.num=null; step(); };
-    wrap.querySelector('#btnStart').onclick = async () => {
+    if(mode !== 'record') wrap.querySelector('#btnStart').onclick = async () => {
       const name = wrap.querySelector('#inName').value.trim();
       if(!name){ showToast('이름을 입력해주세요'); return; }
       const cls = `${state.grade}학년 ${state.cls}반`;
@@ -1370,6 +1377,69 @@ function examLabel(t){
 }
 function pctColor(p){ return p >= 90 ? '#2B7A2E' : (p >= 70 ? '#c99a2e' : '#b3352c'); }
 
+// ----- 학년 안 응시 등수 (응시 횟수로, 어제까지 기준) -----
+// 전체 기록은 하루에 한 번만 읽어 wordtest_settings/rank_<시험> 문서에 정리해 두고, 그 뒤로는 그 문서 하나만 읽는다.
+const RANK_DOC_PREFIX = 'rank_';
+function attemptTrack(a){
+  const k = a.studentKey || '';
+  return a.track || (k.startsWith('jr3_') ? 'jr3' : k.startsWith('p2_') ? 'p2' : k.startsWith('p1_') ? 'p1' : 'main');
+}
+function rankGradeLabel(track){ return track === 'p1' ? '1학년' : '2학년'; }
+function buildRankCounts(all, track){
+  const dates = new Set(pastDayRows(track, 0).map(r => r.date));   // 어제까지 지나간 회차
+  const per = {};
+  all.forEach(a => {
+    const k = a.studentKey;
+    if(!k || k === PREVIEW_KEY || a.mode !== 'new' || attemptTrack(a) !== track || !dates.has(a.date)) return;
+    (per[k] = per[k] || new Set()).add(a.date);
+  });
+  const counts = {};
+  Object.keys(per).forEach(k => { counts[k] = per[k].size; });
+  return counts;
+}
+async function loadRankCounts(track, canSave){
+  const day = todayStr(testDayNow());
+  const ref = doc(db, COL_SETTINGS, RANK_DOC_PREFIX + track);
+  try{
+    const s = await getDoc(ref);
+    if(s.exists()){ const d = s.data(); if(d && d.day === day && d.counts) return d.counts; }
+  }catch(e){ console.warn('rank read failed', e); }
+  const all = [];
+  const snap = await getDocs(collection(db, COL_ATTEMPTS));
+  snap.forEach(x => all.push(x.data()));
+  const counts = buildRankCounts(all, track);
+  if(canSave){
+    try{ await setDoc(ref, {day, counts, builtAt: Date.now()}); }catch(e){ console.warn('rank save failed', e); }
+  }
+  return counts;
+}
+function rankBoxHtml(counts, myKey, track){
+  const vals = Object.values(counts).filter(n => n > 0);
+  const my = counts[myKey] || 0;
+  if(vals.length < 2 || !my) return '';
+  const N = vals.length;
+  const rank = 1 + vals.filter(n => n > my).length;
+  const tie = vals.filter(n => n === my).length;
+  const higher = vals.filter(n => n > my);
+  const nextC = higher.length ? Math.min(...higher) : null;
+  const nextRank = nextC == null ? null : 1 + vals.filter(n => n > nextC).length;
+  const need = nextC == null ? 0 : nextC - my;
+  const g = rankGradeLabel(track);
+  let line1, line2;
+  if(rank <= Math.ceil(N / 2)){
+    line1 = `시험을 본 ${g} ${N}명 중 <b style="font-size:20px; color:#0d281c;">${rank}등</b>${tie > 1 ? ` <span style="font-size:12px;">(공동 ${tie}명)</span>` : ''}`;
+    line2 = rank === 1 ? (tie > 1 ? '공동 1등이에요! 계속 이어 가요' : '1등이에요! 계속 이어 가요') : `${need}회 더 보면 공동 ${nextRank}등!`;
+  } else {
+    line1 = `<b style="color:#0d281c;">${need}회 더 보면 ${nextRank}등까지</b> 올라갈 수 있어요`;
+    line2 = '하루 한 번씩 꾸준히 보면 등수가 올라가요';
+  }
+  return `<div style="background:#fff7e0; border:1px solid #f0d78c; border-radius:10px; padding:10px 12px; margin-top:8px; text-align:center; color:#7a5a00;">
+    <div style="font-size:15px;">${line1}</div>
+    <div style="font-size:13px; font-weight:700; margin-top:2px;">${line2}</div>
+    <div style="font-size:11px; color:#a08a50; margin-top:4px;">어제까지 응시 횟수로 매긴 등수예요</div>
+  </div>`;
+}
+
 ROUTES.myRecord = async (main) => {
   if(!student || isPreviewStudent()){ render('home'); return; }
   const track = student.track || 'main';
@@ -1430,7 +1500,7 @@ ROUTES.myRecord = async (main) => {
   if(!tView && !attempts.some(a => normName(a.name) === me)){
     const c = el(`<div class="card"><h2 style="margin-top:0;">이름을 확인해 주세요</h2><p class="muted">이 반·번호로 저장된 이름과 지금 넣은 이름이 달라요. 시험 볼 때 쓴 이름 그대로 넣어야 내 기록이 보여요.</p></div>`);
     const redo = el(`<button class="btn btn-secondary" style="margin-top:8px;">다시 선택하기</button>`);
-    redo.onclick = () => { student = null; render('studentLogin'); };
+    redo.onclick = () => { student = null; render('studentLogin', {mode:'record'}); };
     c.appendChild(redo);
     main.appendChild(c);
     const home = el(`<div class="homebtn" style="margin-top:8px;">처음으로</div>`);
@@ -1479,10 +1549,17 @@ ROUTES.myRecord = async (main) => {
         ${tile('만점', perfect + '회', '모두 맞힌 시험')}
         ${tile('연속 응시', streak + '회', streak ? '지금 이어지는 중' : (track === 'jr3' ? '시험이 끝났어요' : '다음 시험부터 다시 이어 가요'))}
       </div>
+      ${track === 'jr3' ? '' : `<div class="rankBox"><div class="muted" style="font-size:12px; text-align:center; margin-top:8px;">등수 확인 중...</div></div>`}
       <p class="muted" style="margin:10px 0 0;">못 본 회차 ${missed}회 · 틀린 단어 복습 시험 ${reviews.length}회${poolN == null ? '' : ` · 복습 목록에 남은 단어 ${poolN}개`}</p>
     </div>
   `);
   main.appendChild(sum);
+  const rankBox = sum.querySelector('.rankBox');
+  if(rankBox){
+    loadRankCounts(track, !tView)
+      .then(counts => { rankBox.innerHTML = rankBoxHtml(counts, student.key, track); })
+      .catch(e => { console.warn('rank failed', e); rankBox.innerHTML = ''; });
+  }
 
   // ----- 회차별 정답률 그래프 (가로로 밀어서 보기) -----
   if(rows.length){
