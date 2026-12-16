@@ -745,6 +745,11 @@ function findHold(todayS){
   list.sort((a,b) => b.from.localeCompare(a.from));
   return list[0] || null;
 }
+// 휴강 가운데 '복습 시험은 열기'(reviewOpen)로 넣은 기간: 평일이라도 주말처럼 복습 시험만 연다(시간 제한 없음).
+function reviewOpenPauseOn(dstr, track){
+  const p = pauseRangeOf(dstr, track);
+  return (p && p.reviewOpen) ? p : null;
+}
 function holdDateLabel(dstr){
   const d = new Date(dstr + 'T00:00:00');
   return (d.getMonth()+1) + '월 ' + d.getDate() + '일(' + ['일','월','화','수','목','금','토'][d.getDay()] + ')';
@@ -914,6 +919,7 @@ function isWithinTestWindow(){
   const real = seoulNow();
   const d = testDayNow().getDay(); // 시험일 기준 요일. 0=Sun, 6=Sat
   if(d===0 || d===6) return true; // 주말: 시간 제한 없음
+  if(student && reviewOpenPauseOn(ymd(testDayNow()), student.track || 'main')) return true; // 복습만 여는 휴강일: 주말처럼
   if(real.getHours() < closeHourVal()) return true; // 자정~마감 시각: 전날 시험일의 연장
   return real.getHours() >= SETTINGS.openHour;
 }
@@ -984,6 +990,16 @@ ROUTES.home = (main) => {
       <p class="muted">루트북 · 파워북 · 킬러북 · 플러스</p>
     </div>
   `));
+  // 알림: 복습만 여는 기간에는 첫 화면에 알려 준다
+  { const rp = reviewOpenPauseOn(todayStr(), 'main');
+    if(rp){
+      const re = nextOpenDate(rp.to, 'main');
+      main.appendChild(el(`<div class="card" style="background:#eef7ee; border:1px solid #b9dcb9; padding:12px 14px; margin-bottom:14px;">
+        <div style="font-size:12px; font-weight:700; color:#2B7A2E; margin-bottom:4px;">알림</div>
+        <div style="font-size:14px; line-height:1.6; color:#0d281c;"><b>${holdDateLabel(rp.from)} ~ ${holdDateLabel(rp.to)}</b>은 복습 시험 기간이에요.<br>시간과 상관없이 <b>하루 ${reviewPerDayOn(rp)}번까지</b> 볼 수 있어요.${re ? `<br>새 단어 시험은 <b>${holdDateLabel(re)}</b>부터 다시 시작해요.` : ''}</div>
+      </div>`));
+    }
+  }
   const studentBtn = el(`<div class="homebtn gold">학생 — 오늘의 시험 보기</div>`);
   studentBtn.onclick = () => render('studentLogin', {mode:'test'});
   main.appendChild(studentBtn);
@@ -1108,7 +1124,13 @@ ROUTES.testGate = async (main) => {
   const now = testDayNow();
   GATE_DATE = todayStr(now);
   const track = student.track || 'main';
-  const dayType = getDayType(now, track); // 'new' | 'new+review' | 'review'
+  const reviewDay = reviewOpenPauseOn(todayStr(now), track);   // 복습만 여는 휴강일(평일도 주말처럼 복습 시험)
+  const dayType = reviewDay ? 'review' : getDayType(now, track); // 'new' | 'new+review' | 'review'
+  const reviewDayNote = (() => {
+    if(!reviewDay) return '';
+    const re = nextOpenDate(reviewDay.to, track);
+    return `<p style="margin:8px 0 0; color:#2B7A2E; font-weight:700;">오늘은 복습 시험만 있어요.${re ? ` 새 단어 시험은 ${holdDateLabel(re)}부터 다시 시작해요.` : ''}</p>`;
+  })();
 
   // 2학년 '쉬는 중': 새 시험은 열지 않고, 아직 못 본 회차(보충)는 계속 보여준다.
   // 주말(review)은 아래 주말 분기가 그대로 처리하므로 복습 시험은 열려 있다.
@@ -1144,12 +1166,14 @@ ROUTES.testGate = async (main) => {
 
   if(dayType === 'review'){
     // Saturday/Sunday: review-only day, no new units
-    const already = await hasAttemptedToday(student.key, todayStr(now), 'review');
+    const maxReview = reviewPerDayOn(reviewDay);   // 평소 주말 1번, 복습만 여는 휴강일 2번
+    const doneReview = await reviewCountToday(student.key, todayStr(now), maxReview);
+    const already = doneReview >= maxReview;
     const pool = await loadReviewPool(student.key);
     const poolWords = Object.keys(pool);
     main.innerHTML = '';
     if(already){
-      main.appendChild(el(`<div class="card"><h2>오늘 복습 시험은 이미 완료했습니다</h2><p class="muted">${student.cls} ${student.num}번 ${student.name}님, 수고하셨어요.</p></div>`));
+      main.appendChild(el(`<div class="card"><h2>${maxReview > 1 ? `오늘 복습 시험 ${maxReview}번을 모두 마쳤어요` : '오늘 복습 시험은 이미 완료했습니다'}</h2><p class="muted">${student.cls} ${student.num}번 ${student.name}님, 수고하셨어요.</p>${reviewDayNote}</div>`));
       await appendMakeupSection(main, track);
       main.appendChild(backHomeBtn());
       return;
@@ -1163,13 +1187,14 @@ ROUTES.testGate = async (main) => {
     if(await showRecapFirst(main)) return;
     main.appendChild(el(`
       <div class="card">
-        <h2>복습 시험 (주말)</h2>
-        <p class="muted">${student.cls} ${student.num}번 ${student.name}님, 그동안 틀렸던 단어 ${poolWords.length}개를 다시 풀어봅니다.</p>
+        <h2>${reviewDay ? '복습 시험' : '복습 시험 (주말)'}</h2>
+        <p class="muted">${student.cls} ${student.num}번 ${student.name}님, 그동안 틀렸던 단어 ${poolWords.length}개를 다시 풀어봅니다.</p>${reviewDayNote}
+        ${maxReview > 1 ? `<p style="margin:6px 0 0; font-weight:700; color:#7a5a00;">오늘 복습 시험은 하루 ${maxReview}번까지 볼 수 있어요 · 지금 ${doneReview + 1}번째</p>` : ''}
         <p class="muted">문제당 제한시간: ${SETTINGS.secondsPerQuestion}초 · 5지선다 · 2번 연속 맞히면 복습 목록에서 빠집니다</p>
       </div>
     `));
-    const startBtn = el(`<div class="homebtn gold">복습 시험 시작</div>`);
-    startBtn.onclick = () => startReviewTest(pool, {thenGoHome:true});
+    const startBtn = el(`<div class="homebtn gold">${maxReview > 1 ? `복습 시험 시작 (${doneReview + 1}번째)` : '복습 시험 시작'}</div>`);
+    startBtn.onclick = () => startReviewTest(pool, {thenGoHome:true, seq: doneReview + 1});
     main.appendChild(startBtn);
     await appendMakeupSection(main, track);
     main.appendChild(backHomeBtn());
@@ -1485,7 +1510,7 @@ ROUTES.myRecord = async (main) => {
   // 같은 날짜·같은 종류 기록이 둘이면 먼저 저장된 것 하나만 센다
   const seen = {};
   raw.sort((a,b) => (a.createdAt||0) - (b.createdAt||0)).forEach(a => {
-    const k = a.date + '|' + a.mode;
+    const k = a.date + '|' + a.mode + '|' + (a.seq || 1);
     if(!seen[k]) seen[k] = a;
   });
   const attempts = Object.values(seen);
@@ -1633,8 +1658,20 @@ ROUTES.myRecord = async (main) => {
   homeBtns();
 };
 
-function attemptDocId(key, dateStr, mode){
-  return key + '_' + dateStr + (mode==='review' ? '_review' : '');
+function attemptDocId(key, dateStr, mode, seq){
+  return key + '_' + dateStr + (mode==='review' ? '_review' + ((seq||1) > 1 ? seq : '') : '');
+}
+// 복습만 여는 휴강일에는 복습 시험을 하루 여러 번(기본 2번) 볼 수 있다. 두 번째부터는 기록 이름 끝에 번호를 붙인다(_review2).
+function reviewPerDayOn(pause){ return pause ? Math.max(1, parseInt(pause.reviewPerDay, 10) || 2) : 1; }
+async function reviewCountToday(key, dateStr, max){
+  let n = 0;
+  for(let q = 1; q <= max; q++){
+    try{
+      const snap = await getDoc(doc(db, COL_ATTEMPTS, attemptDocId(key, dateStr, 'review', q)));
+      if(snap.exists()) n = q; else break;
+    }catch(e){ console.error(e); break; }
+  }
+  return n;
 }
 
 async function hasAttemptedToday(key, dateStr, mode){
@@ -1770,7 +1807,7 @@ async function startReviewTest(pool, opts){
   preloadUnitPics(questions, student.track);
 
   testState = {
-    mode: 'review', thenGoHome: !!(opts && opts.thenGoHome),
+    mode: 'review', thenGoHome: !!(opts && opts.thenGoHome), reviewSeq: (opts && opts.seq) || 1,
     dateAtStart: (opts && opts.dateAtStart) || todayStr(),
     questions, idx: 0, correctCount: 0,
     unitStats: {}, wordResults: [], choicesShownFlat: [],
@@ -2014,7 +2051,7 @@ function withTimeout(p, ms){
 // 'ok' 저장됨 | 'exists' 같은 날짜의 다른 기록이 이미 있어 덮어쓰지 않음 | 'fail' 저장 실패(연결 문제 등)
 async function saveAttemptSafely(record){
   try{
-    const ref = doc(db, COL_ATTEMPTS, attemptDocId(record.studentKey, record.date, record.mode));
+    const ref = doc(db, COL_ATTEMPTS, attemptDocId(record.studentKey, record.date, record.mode, record.seq));
     const cur = await withTimeout(getDoc(ref), 12000);
     if(cur.exists()){
       // 재시도로 이미 올라간 똑같은 기록이면 성공으로 본다
@@ -2083,6 +2120,7 @@ async function finishTest(){
     clockSynced: CLOCK_SYNCED
   };
   if(mode==='new' && isPlus(record.track)) record.rangeLabel = plusRangeText(testState.range);
+  if(mode==='review' && (testState.reviewSeq||1) > 1) record.seq = testState.reviewSeq;   // 같은 날 두 번째 복습
   if(isPreviewStudent()){
     // 선생님 미리보기: 성적·복습 목록 어디에도 쓰지 않는다
     main.innerHTML = '';
@@ -2125,6 +2163,16 @@ async function finishTest(){
   { const ps = picStatsHtml(testState.wordResults); if(ps) main.appendChild(el(`<div class="card" style="padding:12px;">${ps}</div>`)); }
   main.appendChild(wrongWordsCard(testState.wordResults));
 
+  // 복습만 여는 휴강일: 오늘 복습을 더 볼 수 있으면 바로 이어 볼 수 있게
+  if(mode==='review' && !mk && saveStatus !== 'exists'){
+    const rpNow = reviewOpenPauseOn(today, student.track || 'main');
+    const maxR = reviewPerDayOn(rpNow), seqNow = testState.reviewSeq || 1;
+    if(rpNow && seqNow < maxR){
+      const more = el(`<div class="homebtn gold">복습 시험 한 번 더 보기 (오늘 ${maxR - seqNow}번 남음)</div>`);
+      more.onclick = () => render('testGate');
+      main.appendChild(more);
+    }
+  }
   // Wednesday: after the new-unit test, chain into a review round if pool has words
   if(mode==='new' && testState.dayType==='new+review'){
     const poolWords = Object.keys(updatedPool);
@@ -3710,6 +3758,7 @@ function renderSettingsTab(body){
       <input type="date" id="pFrom">
       <label>종료일 (이 날까지 쉽니다)</label>
       <input type="date" id="pTo">
+      <label style="display:flex; align-items:center; gap:8px; margin-top:10px; font-weight:400; cursor:pointer;"><input type="checkbox" id="pReviewOpen" style="width:auto; margin:0;"> 이 기간에도 복습 시험은 열어 두기 (주말처럼 하루 종일 · 하루 2번)</label>
       <button class="btn btn-primary" id="btnAddPause" style="margin-top:10px;">휴강 기간 추가</button>
     </div>
   `);
@@ -3748,7 +3797,7 @@ function renderSettingsTab(body){
         <div style="display:flex; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid #eee; ${past ? 'opacity:0.5;' : ''}">
           <div style="flex:1;">
             <div style="font-size:13px;"><b>${p.from} ~ ${p.to}</b> ${active ? '<span class="badge-warn" style="font-size:10px;">진행 중</span>' : (past ? '<span class="muted" style="font-size:11px;">종료</span>' : '<span class="badge-ok" style="font-size:10px;">예정</span>')}</div>
-            <div class="muted" style="font-size:11px; margin-top:2px;">적용: ${trackLabel}</div>
+            <div class="muted" style="font-size:11px; margin-top:2px;">적용: ${trackLabel}${p.reviewOpen ? ` · <b style="color:#2B7A2E;">복습 시험은 열림 (하루 ${reviewPerDayOn(p)}번)</b>` : ''}</div>
           </div>
           <button class="rmBtn" style="padding:6px 11px; font-size:12px; font-weight:600; border:1px solid #ddd; background:#f6f6f6; color:#666; border-radius:8px; cursor:pointer;">삭제</button>
         </div>
@@ -3770,12 +3819,14 @@ function renderSettingsTab(body){
     const t = pauseCard.querySelector('#pTo').value || f;
     if(!f){ showToast('시작일을 정해주세요'); return; }
     if(t < f){ showToast('종료일이 시작일보다 빠릅니다'); return; }
-    SETTINGS.pauses = (SETTINGS.pauses || []).concat([{from:f, to:t, track:pTrack}]);
+    const ro = pauseCard.querySelector('#pReviewOpen').checked;
+    SETTINGS.pauses = (SETTINGS.pauses || []).concat([ro ? {from:f, to:t, track:pTrack, reviewOpen:true} : {from:f, to:t, track:pTrack}]);
     await saveSettings();
     const tl = isPlus(pTrack) ? (trackName(pTrack) + '만') : (pTrack === 'main' ? '일반(2학년)만' : (pTrack === 'jr3' ? '3학년만' : '전체'));
-    showToast(`${f} ~ ${t} (${tl}) 휴강으로 설정했습니다`);
+    showToast(`${f} ~ ${t} (${tl}) 휴강으로 설정했습니다${ro ? ' · 복습 시험은 열림' : ''}`);
     pauseCard.querySelector('#pFrom').value = '';
     pauseCard.querySelector('#pTo').value = '';
+    pauseCard.querySelector('#pReviewOpen').checked = false;
     pTrack = 'all';
     drawPauseTrackBtns();
     drawPauses();
